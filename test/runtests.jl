@@ -1,4 +1,5 @@
 using CoordinateTransformations, Rotations, TestImages, ImageCore, StaticArrays, OffsetArrays, Interpolations, LinearAlgebra
+import FastInterpolations as FI
 using Test, ReferenceTests
 
 refambs = detect_ambiguities(CoordinateTransformations, Base, Core)

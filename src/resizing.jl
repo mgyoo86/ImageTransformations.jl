@@ -57,10 +57,12 @@ upsample/downsample the image `img` to a given size `sz` or axes `inds` using in
   The output size is `ceil.(Int, size(img).*ratio)`. If `ratio` is larger than `1`, it is
   an upsample operation. Otherwise it is a downsample operation. `ratio` can also be a tuple,
   in which case `ratio[i]` specifies the resize ratio at dimension `i`.
-- `method::InterpolationType`: 
-  specify the interpolation method used for reconstruction. conveniently, `methold` can
+- `method::InterpolationType`:
+  specify the interpolation method used for reconstruction. conveniently, `method` can
   also be a `Degree` type, in which case a `BSpline` object will be created.
   For example, `method = Linear()` is equivalent to `method = BSpline(Linear())`.
+  The default is `FastInterpolations.LinearInterp()` (a fast bilinear engine); pass an
+  Interpolations.jl method such as `Linear()` to use the Interpolations.jl backend instead.
 
 # Examples
 
@@ -134,7 +136,9 @@ imresize_type(c::Gray) = Gray{imresize_type(gray(c))}
 imresize_type(c::FixedPoint) = typeof(c)
 imresize_type(c) = typeof((c*1)/1)
 
-function imresize!(resized::AbstractArray{T,N}, original::AbstractArray{S,N}; method::Union{Interpolations.Degree,Interpolations.InterpolationType}=BSpline(Linear()), kwargs...) where {T,S,N}
+function imresize!(resized::AbstractArray{T,N}, original::AbstractArray{S,N};
+                    method::Union{Interpolations.Degree,Interpolations.InterpolationType,FI.AbstractInterpMethod}=FI.LinearInterp(),
+                    kwargs...) where {T,S,N}
     _imresize!(resized, original, method; kwargs...)
 end
 @inline function _imresize!(resized, original, method::Union{D, Interpolations.BSpline{D}}; kwargs...) where D <: Union{Constant, Linear}
@@ -178,4 +182,30 @@ end
 
 function clampR(I::NTuple{N}, R::CartesianIndices{N}) where N
     map3(clamp, I, first(R).I, last(R).I)
+end
+
+# ── FastInterpolations backend ────────────────────────────────────────────────
+# Selected when `method` is a FastInterpolations method — the default,
+# `FI.LinearInterp()`. Reached through the `_imresize!` dispatch above, like the
+# Interpolations arms. Matches `method=Linear()` to round-off for floating-point
+# eltypes; fixed-point eltypes may differ by up to one quantization level.
+@inline _imresize!(resized, original, method::FI.AbstractInterpMethod; kwargs...) =
+    _fast_imresize!(resized, original; method = method, kwargs...)
+
+function _fast_imresize!(resized::AbstractArray{<:Any,N}, original::AbstractArray{<:Any,N};
+                         method::FI.AbstractInterpMethod = FI.LinearInterp(),
+                         extrap::FI.AbstractExtrap = FI.ClampExtrap()) where {N}
+    # `interp!` writes query position k into the destination's k-th array slot
+    # (1-based), so both sides need a 1-based view regardless of any axis offset.
+    src   = OffsetArrays.no_offset_view(original)
+    dst   = OffsetArrays.no_offset_view(resized)
+    n     = size(src)
+    outsz = size(dst)
+    coords = ntuple(N) do d
+        sf  = n[d] / outsz[d]
+        off = 0.5 - 0.5 * sf                    # source coord x_o(i) = sf*(i - 0.5) + 0.5
+        range(sf + off, sf * outsz[d] + off, outsz[d])
+    end
+    FI.interp!(dst, axes(src), src, FI.GriddedQuery(coords...); method = method, extrap = extrap)
+    return resized
 end

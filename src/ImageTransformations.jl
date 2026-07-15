@@ -43,6 +43,7 @@ using Rotations
 using StaticArrays
 using Interpolations, AxisAlgorithms
 using OffsetArrays
+import FastInterpolations as FI
 
 using Base: tail, Indices
 

@@ -145,8 +145,10 @@ end
         out = imresize(img, (16,16), method=Lanczos4OpenCV())
         @test size(out) == (16,16)
 
-        #test default behavior
-        @test imresize(img, (128,128)) == imresize(img, (128,128), method=Linear())
+        #test default behavior (default backend is FastInterpolations linear)
+        @test imresize(img, (128,128)) == imresize(img, (128,128), method=FI.LinearInterp())
+        # FI linear agrees with Interpolations linear to interpolation round-off
+        @test imresize(img, (128,128)) ≈ imresize(img, (128,128), method=Linear())
 
         # test that out-of-place and in-place produce the same result.
         resized = zeros(eltype(img), 128, 128)
@@ -175,6 +177,38 @@ end
         out = imresize(img, (0:127, 0:127), method=Lanczos4OpenCV())
         @test axes(out) == (0:127, 0:127)
         @test OffsetArrays.no_offset_view(out) == imresize(img, (128, 128), method=Lanczos4OpenCV())
+        end
+    end
+
+    @testset "method pass-through: every backend/method forwards & computes" begin
+        # Widening imresize!'s `method` Union to admit FastInterpolations methods
+        # and flipping the default must not disturb dispatch of the existing
+        # Interpolations.jl methods. On a floating-point image every method should
+        # resize (down, up, in-place) without throwing.
+        methods = (
+            FI.LinearInterp(), FI.CubicInterp(),
+            Constant(), Linear(),
+            BSpline(Constant()), BSpline(Linear()),
+            Quadratic(Reflect(OnCell())), Quadratic(InPlace(OnCell())),
+            Cubic(Line(OnGrid())), BSpline(Cubic(Line(OnGrid()))),
+            Lanczos4OpenCV(), Lanczos(4),
+        )
+        img = rand(32, 32)
+        for m in methods
+            @test size(imresize(img, (16, 16); method = m)) == (16, 16)
+            @test size(imresize(img, (64, 64); method = m)) == (64, 64)
+            @test size(imresize!(zeros(16, 16), img; method = m)) == (16, 16)
+        end
+
+        # Non-overshooting methods also preserve fixed-point output. (Cubic /
+        # Lanczos ring below 0, which N0f8 can't represent — a property of the
+        # interpolation + eltype, not of this dispatch, so those stay float-only.)
+        safe = (FI.LinearInterp(), Constant(), Linear(), BSpline(Constant()), BSpline(Linear()))
+        imgq = rand(Gray{N0f8}, 32, 32)
+        for m in safe
+            r = imresize(imgq, (16, 16); method = m)
+            @test size(r) == (16, 16)
+            @test eltype(r) == Gray{N0f8}
         end
     end
 
@@ -216,5 +250,27 @@ end
                 @test image == original
             end
         end
+    end
+
+    @testset "FastInterpolations backend" begin
+        # FI linear (imresize's default engine) agrees with Interpolations
+        # bilinear to interpolation round-off; fixed-point within one level.
+        img = rand(16, 16)
+        @test imresize(img, (8, 8);   method = FI.LinearInterp()) ≈ imresize(img, (8, 8);   method = Linear())
+        @test imresize(img, (37, 37); method = FI.LinearInterp()) ≈ imresize(img, (37, 37); method = Linear())
+
+        imgq = rand(Gray{N0f8}, 16, 16)
+        fi = gray.(imresize(imgq, (8, 8); method = FI.LinearInterp()))
+        ip = gray.(imresize(imgq, (8, 8); method = Linear()))
+        @test maximum(abs, Float64.(fi) .- Float64.(ip)) <= 1 / 255 + 1e-9
+
+        # offset input is handled like the plain array
+        @test imresize(OffsetArray(img, -3, 2), (37, 37); method = FI.LinearInterp()) ≈
+              imresize(img, (37, 37); method = FI.LinearInterp())
+
+        # imresize! does not mutate the source
+        src = rand(40, 40); original = copy(src)
+        imresize!(zeros(13, 13), src; method = FI.CubicInterp())
+        @test src == original
     end
 end
